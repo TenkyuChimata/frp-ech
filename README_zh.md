@@ -57,6 +57,21 @@ an API that records Zoom, Google Meet, Microsoft Teams, in-person meetings, and 
 * 高度扩展性的服务端插件系统，易于结合自身需求进行功能扩展。
 * 服务端和客户端 UI 页面。
 
+## WSS 的 Encrypted Client Hello（ECH）
+
+当 WSS 的 TLS 端点启用了 ECH 并通过 DNS HTTPS 记录发布配置时，可以在 `frpc.toml` 中启用此功能。
+
+```toml
+serverAddr = "frp.example.com"
+serverPort = 443
+transport.protocol = "wss"
+transport.tls.useSystemCa = true
+transport.tls.ech.enabled = true
+# dnsServer = "192.168.2.1"
+```
+
+frpc 使用现有的 `dnsServer` 或系统 DNS 查询 HTTPS 记录（Type 65），查询名默认取 `serverAddr`，可通过 `transport.tls.serverName` 指定。端口非 443 时查询 `_<port>._https.<name>`。ECH 默认关闭，启用后要求 TLS 1.3、证书验证及 ECH 协商成功。未指定 `trustedCaFile` 时使用系统 CA。查询或握手失败会使连接失败。Cloudflare 终止 WSS 时，ECH 适用于 frpc 到 Cloudflare 这一跳，frps 无需配置 ECH。可通过 `log.level = "debug"` 查看协商成功的日志。详情见 [WSS ECH 配置](README.md#encrypted-client-hello-for-wss)。
+
 ## 开发状态
 
 frp 目前已被很多公司广泛用于测试、生产环境。

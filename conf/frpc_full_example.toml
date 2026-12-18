@@ -151,6 +151,13 @@ transport.tls.enable = true
 # CA loading or certificate verification failures cause the connection to fail.
 # transport.tls.useSystemCa = false
 
+# Require TLS 1.3 with Encrypted Client Hello for WSS. Default is false.
+# Use a DNS name in serverAddr or transport.tls.serverName. The TLS endpoint
+# must publish an HTTPS DNS record with an ECH configuration and accept ECH.
+# ECH uses dnsServer for discovery, or the system DNS when dnsServer is unset.
+# ECH uses the system CAs when trustedCaFile is unset.
+# transport.tls.ech.enabled = true
+
 # If the disableCustomTLSFirstByte is set to false, frpc will establish a connection with frps using the
 # first custom byte when tls is enabled.
 # Since v0.50.0, the default value has been changed to true, and the first custom byte is disabled by default.
@@ -162,8 +169,8 @@ transport.tls.enable = true
 # transport.heartbeatInterval = 30
 # transport.heartbeatTimeout = 90
 
-# Specify a dns server, so frpc will use this instead of default one
-# dnsServer = "8.8.8.8"
+# DNS server for frpc hostname resolution and WSS ECH discovery. Defaults to system DNS.
+# dnsServer = "192.168.2.1"
 
 # Proxy names you want to start.
 # Default is empty, means all proxies.

@@ -97,6 +97,25 @@ func TestDisabledTLSFileWarnings(t *testing.T) {
 	}
 }
 
+func TestClientECHRequiresWSS(t *testing.T) {
+	for _, protocol := range []string{"tcp", "kcp", "quic", "websocket", "wss"} {
+		t.Run(protocol, func(t *testing.T) {
+			cfg := &v1.ClientCommonConfig{}
+			data := fmt.Appendf(nil, `{"transport":{"protocol":%q,"tls":{"enable":false,"ech":{"enabled":true}}}}`, protocol)
+			require.NoError(t, json.Unmarshal(data, cfg))
+			require.NoError(t, cfg.Complete())
+			require.True(t, cfg.Transport.TLS.ECH.IsEnabled())
+			warnings, err := NewConfigValidator(nil).ValidateClientCommonConfig(cfg)
+			require.NoError(t, warnings)
+			if protocol == "wss" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, "transport.tls.ech.enabled requires transport.protocol to be wss")
+			}
+		})
+	}
+}
+
 func TestSystemCAUnsupportedLocations(t *testing.T) {
 	for _, test := range []struct {
 		name       string

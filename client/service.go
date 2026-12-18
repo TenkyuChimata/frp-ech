@@ -104,7 +104,10 @@ func setServiceOptionsDefault(options *ServiceOptions) error {
 		}
 	}
 	if options.ConnectorCreator == nil {
-		options.ConnectorCreator = NewConnector
+		ech := &echConfigCache{}
+		options.ConnectorCreator = func(ctx context.Context, cfg *v1.ClientCommonConfig) Connector {
+			return newConnector(ctx, cfg, ech)
+		}
 	}
 	return nil
 }

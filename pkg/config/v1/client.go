@@ -177,8 +177,18 @@ type TLSClientConfig struct {
 	// first custom byte when tls is enabled.
 	// Since v0.50.0, the default value has been changed to true, and the first custom byte is disabled by default.
 	DisableCustomTLSFirstByte *bool `json:"disableCustomTLSFirstByte,omitempty"`
+	// ECH requires Encrypted Client Hello for WSS connections when enabled.
+	ECH *ECHClientConfig `json:"ech,omitempty"`
 
 	TLSConfig
+}
+
+type ECHClientConfig struct {
+	Enabled bool `json:"enabled,omitempty"`
+}
+
+func (c *ECHClientConfig) IsEnabled() bool {
+	return c != nil && c.Enabled
 }
 
 func (c *TLSClientConfig) Complete() {

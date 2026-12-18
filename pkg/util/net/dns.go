@@ -19,10 +19,15 @@ import (
 	"net"
 )
 
-func SetDefaultDNSAddress(dnsAddress string) {
+func DNSAddress(dnsAddress string) string {
 	if _, _, err := net.SplitHostPort(dnsAddress); err != nil {
-		dnsAddress = net.JoinHostPort(dnsAddress, "53")
+		return net.JoinHostPort(dnsAddress, "53")
 	}
+	return dnsAddress
+}
+
+func SetDefaultDNSAddress(dnsAddress string) {
+	dnsAddress = DNSAddress(dnsAddress)
 	// Change default dns server
 	net.DefaultResolver = &net.Resolver{
 		PreferGo: true,

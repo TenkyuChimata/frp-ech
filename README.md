@@ -730,7 +730,7 @@ transport.tls.keyFile = "certificate.key"
 transport.tls.trustedCaFile = "ca.crt"
 ```
 
-By default, when neither `transport.tls.trustedCaFile` nor `transport.tls.useSystemCa` is set, `frpc` does not verify the server certificate. Set `transport.tls.useSystemCa = true` to verify it using the host's system CAs. If `trustedCaFile` is also set, its CA certificates are added to the system CA pool; setting only `trustedCaFile` trusts only the CAs in that file. CA loading or certificate verification failures cause the connection to fail without falling back to another trust source or skipping verification.
+By default, when neither `transport.tls.trustedCaFile` nor `transport.tls.useSystemCa` is set and ECH is disabled, `frpc` does not verify the server certificate. Set `transport.tls.useSystemCa = true` to verify it using the host's system CAs. If `trustedCaFile` is also set, its CA certificates are added to the system CA pool; setting only `trustedCaFile` trusts only the CAs in that file. CA loading or certificate verification failures cause the connection to fail without falling back to another trust source or skipping verification.
 
 `useSystemCa` is supported only in `frpc`'s `transport.tls`, and requires `transport.tls.enable = true` unless `transport.protocol = "wss"`. With `wss`, the outer TLS connection is always enabled and verification applies to the TLS endpoint, which may be a reverse proxy. Setting `useSystemCa = true` in `frps`'s `transport.tls` or either process's `webServer.tls` or `metricsServer.tls` is a configuration error.
 
@@ -814,6 +814,23 @@ openssl x509 -req -days 365 -sha256 \
 	-extfile <(printf "subjectAltName=DNS:client.com,DNS:example.client.com") \
 	-out client.crt
 ```
+
+##### Encrypted Client Hello for WSS
+
+Enable ECH in `frpc.toml` when the WSS TLS endpoint supports TLS 1.3 and publishes an ECH configuration.
+
+```toml
+serverAddr = "frp.example.com"
+serverPort = 443
+transport.protocol = "wss"
+transport.tls.useSystemCa = true
+transport.tls.ech.enabled = true
+# dnsServer = "192.168.2.1"
+```
+
+`frpc` queries the DNS HTTPS record for `transport.tls.serverName` or, by default, `serverAddr`. For nonstandard ports it queries `_<port>._https.<name>`. The HTTPS record supplies ECH configuration while `serverAddr`, `serverPort`, and `transport.proxyURL` still control where frpc dials. The lookup uses the top-level `dnsServer` or the system's configured DNS servers and needs a resolver that returns HTTPS records (type 65). ECH encrypts the TLS inner ClientHello. DNS queries and the ECH provider's public name can still be visible on the network.
+
+ECH is disabled by default. Enabling it requires certificate verification and uses the system CAs when no `trustedCaFile` is configured. If ECH discovery or negotiation fails, the connection fails. frpc caches configurations for the DNS TTL and can retry once with an authenticated replacement from the TLS endpoint or a refreshed DNS answer. Set `log.level = "debug"` to see successful ECH negotiation. When Cloudflare terminates WSS, only the frpc-to-Cloudflare TLS hop negotiates ECH. No frps configuration is needed.
 
 ### Hot-Reloading frpc configuration
 

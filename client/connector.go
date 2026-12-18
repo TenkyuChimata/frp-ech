@@ -80,6 +80,7 @@ func (c *messageConnector) Close() error {
 type defaultConnectorImpl struct {
 	ctx context.Context
 	cfg *v1.ClientCommonConfig
+	ech *echConfigCache
 
 	muxSession *fmux.Session
 	quicConn   *quic.Conn
@@ -87,9 +88,14 @@ type defaultConnectorImpl struct {
 }
 
 func NewConnector(ctx context.Context, cfg *v1.ClientCommonConfig) Connector {
+	return newConnector(ctx, cfg, &echConfigCache{})
+}
+
+func newConnector(ctx context.Context, cfg *v1.ClientCommonConfig, ech *echConfigCache) Connector {
 	return &defaultConnectorImpl{
 		ctx: ctx,
 		cfg: cfg,
+		ech: ech,
 	}
 }
 
@@ -186,6 +192,7 @@ func (c *defaultConnectorImpl) realConnect() (net.Conn, error) {
 	var tlsConfig *tls.Config
 	var err error
 	tlsEnable := lo.FromPtr(c.cfg.Transport.TLS.Enable)
+	echEnabled := c.cfg.Transport.Protocol == "wss" && c.cfg.Transport.TLS.ECH.IsEnabled()
 	if c.cfg.Transport.Protocol == "wss" {
 		tlsEnable = true
 	}
@@ -200,7 +207,7 @@ func (c *defaultConnectorImpl) realConnect() (net.Conn, error) {
 			c.cfg.Transport.TLS.KeyFile,
 			c.cfg.Transport.TLS.TrustedCaFile,
 			sn,
-			c.cfg.Transport.TLS.UseSystemCa)
+			c.cfg.Transport.TLS.UseSystemCa || (echEnabled && c.cfg.Transport.TLS.TrustedCaFile == ""))
 		if err != nil {
 			xl.Warnf("fail to build tls configuration, err: %v", err)
 			return nil, err
@@ -224,7 +231,9 @@ func (c *defaultConnectorImpl) realConnect() (net.Conn, error) {
 		dialOptions = append(dialOptions, libnet.WithTLSConfig(tlsConfig))
 	case "wss":
 		protocol = "tcp"
-		dialOptions = append(dialOptions, libnet.WithTLSConfigAndPriority(100, tlsConfig))
+		if !echEnabled {
+			dialOptions = append(dialOptions, libnet.WithTLSConfigAndPriority(100, tlsConfig))
+		}
 		// Make sure that if it is wss, the websocket hook is executed after the tls hook.
 		dialOptions = append(dialOptions, libnet.WithAfterHook(libnet.AfterHook{Hook: netpkg.DialHookWebsocket(protocol, tlsConfig.ServerName), Priority: 110}))
 	default:
@@ -244,12 +253,11 @@ func (c *defaultConnectorImpl) realConnect() (net.Conn, error) {
 		libnet.WithProxy(proxyType, addr),
 		libnet.WithProxyAuth(auth),
 	)
-	conn, err := libnet.DialContext(
-		c.ctx,
-		net.JoinHostPort(c.cfg.ServerAddr, strconv.Itoa(c.cfg.ServerPort)),
-		dialOptions...,
-	)
-	return conn, err
+	serverAddr := net.JoinHostPort(c.cfg.ServerAddr, strconv.Itoa(c.cfg.ServerPort))
+	if echEnabled {
+		return c.dialWSSWithECH(serverAddr, tlsConfig, dialOptions)
+	}
+	return libnet.DialContext(c.ctx, serverAddr, dialOptions...)
 }
 
 func (c *defaultConnectorImpl) Close() error {
