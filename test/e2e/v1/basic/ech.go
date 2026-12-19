@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sync/atomic"
 	"time"
 
@@ -31,6 +32,7 @@ import (
 const (
 	echPublicName = "public.example.test"
 	echOriginName = "wss.example.test"
+	wssTLSLog     = "WSS TLS handshake completed"
 )
 
 type echConnKey struct{}
@@ -55,6 +57,9 @@ var _ = ginkgo.Describe("[Feature: Client-Server] WSS with ECH", func() {
 			key, newList := testECHKey(2, mux)
 			tlsConfig, caPath := testECHTLSConfig(f.TempDirectory)
 			tlsConfig.EncryptedClientHelloKeys = []tls.EncryptedClientHelloKey{key}
+			if mux {
+				tlsConfig.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768}
+			}
 			edge, upgrades := testECHEdge(tlsConfig, httputil.NewSingleHostReverseProxy(frps))
 			port := edge.Listener.Addr().(*net.TCPAddr).Port
 			dnsAddr, queries := testECHDNS(port, echOriginName, func(n int32) []byte {
@@ -95,7 +100,10 @@ remotePort = %d
 			gomega.Expect(upgrade.tls.ServerName).To(gomega.Equal(echOriginName))
 			gomega.Expect(upgrade.host).To(gomega.Equal(echOriginName))
 			gomega.Expect(upgrade.path).To(gomega.Equal(netpkg.FrpWebsocketPath))
+			expectWSSTLSLog(frpc.Output(), upgrade.tls, true)
+			gomega.Expect(frpc.CountOutput(wssTLSLog)).To(gomega.Equal(1))
 			if mux {
+				gomega.Expect(upgrade.tls.CurveID).To(gomega.Equal(tls.X25519MLKEM768))
 				// Break the physical connection and verify the new connector
 				// uses the authenticated retry config cached by the service.
 				framework.ExpectNoError(upgrade.conn.Close())
@@ -104,6 +112,7 @@ remotePort = %d
 				gomega.Expect(upgrade.tls.ECHAccepted).To(gomega.BeTrue())
 				framework.NewRequestExpect(f).Port(remotePort).Ensure()
 				gomega.Expect(queries.Load()).To(gomega.Equal(int32(1)))
+				gomega.Expect(frpc.CountOutput(wssTLSLog)).To(gomega.Equal(2))
 			} else {
 				// Without mux, the first rejection refreshes DNS and pooled
 				// work connections reuse the fresh config through CONNECT.
@@ -131,6 +140,7 @@ remotePort = %d
 			framework.ExpectNoError(frpc.WaitForOutput(wantError, 1, 5*time.Second), frpc.Output())
 			gomega.Eventually(frpc.Done()).Should(gomega.BeClosed())
 			gomega.Expect(upgrades).NotTo(gomega.Receive())
+			gomega.Expect(frpc.CountOutput(wssTLSLog)).To(gomega.BeZero())
 			if !supportECH {
 				gomega.Expect(queries.Load()).To(gomega.Equal(int32(2)))
 			}
@@ -138,7 +148,39 @@ remotePort = %d
 		ginkgo.Entry("when the edge rejects ECH", echOriginName, false, "server rejected ECH"),
 		ginkgo.Entry("when the inner certificate hostname is invalid", "wrong.example.test", true, "x509: certificate is valid for"),
 	)
+
+	ginkgo.It("reports ordinary WSS TLS even when the HTTP upgrade fails", func() {
+		tlsConfig, _ := testECHTLSConfig(f.TempDirectory)
+		tlsConfig.MinVersion = tls.VersionTLS12
+		tlsConfig.MaxVersion = tls.VersionTLS12
+		edge, upgrades := testECHEdge(tlsConfig, http.NotFoundHandler())
+		conf := fmt.Sprintf(`
+serverAddr = "127.0.0.1"
+serverPort = %d
+transport.protocol = "wss"
+transport.tls.serverName = %q
+log.level = "info"
+log.disablePrintColor = true
+`, edge.Listener.Addr().(*net.TCPAddr).Port, echOriginName)
+		frpc, _, err := f.StartFrpc("-c", f.GenerateConfigFile(conf))
+		framework.ExpectNoError(err)
+		framework.ExpectNoError(frpc.WaitForOutput("bad status", 1, 5*time.Second), frpc.Output())
+
+		var upgrade echUpgrade
+		gomega.Eventually(upgrades).Should(gomega.Receive(&upgrade))
+		gomega.Expect(upgrade.tls.Version).To(gomega.Equal(uint16(tls.VersionTLS12)))
+		gomega.Expect(upgrade.tls.ECHAccepted).To(gomega.BeFalse())
+		expectWSSTLSLog(frpc.Output(), upgrade.tls, false)
+		gomega.Expect(frpc.CountOutput(wssTLSLog)).To(gomega.Equal(1))
+	})
 })
+
+func expectWSSTLSLog(output string, state tls.ConnectionState, certVerified bool) {
+	message := fmt.Sprintf("%s, version=%q cipher=%s group=%s alpn=%q echAccepted=%t certVerified=%t",
+		wssTLSLog, tls.VersionName(state.Version), tls.CipherSuiteName(state.CipherSuite), state.CurveID,
+		state.NegotiatedProtocol, state.ECHAccepted, certVerified)
+	gomega.Expect(output).To(gomega.MatchRegexp(`\[I\][^\n]*` + regexp.QuoteMeta(message) + `\r?\n`))
+}
 
 func testECHClientConfig(port int, name, dnsAddr, caPath string) string {
 	return fmt.Sprintf(`
@@ -149,6 +191,8 @@ transport.protocol = "wss"
 transport.tls.serverName = %q
 transport.tls.trustedCaFile = %q
 transport.tls.ech.enabled = true
+log.level = "info"
+log.disablePrintColor = true
 `, port, dnsAddr, name, caPath)
 }
 

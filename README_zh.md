@@ -70,7 +70,9 @@ transport.tls.ech.enabled = true
 # dnsServer = "192.168.2.1"
 ```
 
-frpc 使用现有的 `dnsServer` 或系统 DNS 查询 HTTPS 记录（Type 65），查询名默认取 `serverAddr`，可通过 `transport.tls.serverName` 指定。端口非 443 时查询 `_<port>._https.<name>`。ECH 默认关闭，启用后要求 TLS 1.3、证书验证及 ECH 协商成功。未指定 `trustedCaFile` 时使用系统 CA。查询或握手失败会使连接失败。Cloudflare 终止 WSS 时，ECH 适用于 frpc 到 Cloudflare 这一跳，frps 无需配置 ECH。可通过 `log.level = "debug"` 查看协商成功的日志。详情见 [WSS ECH 配置](README.md#encrypted-client-hello-for-wss)。
+frpc 使用现有的 `dnsServer` 或系统 DNS 查询 HTTPS 记录（Type 65），查询名默认取 `serverAddr`，可通过 `transport.tls.serverName` 指定。端口非 443 时查询 `_<port>._https.<name>`。ECH 默认关闭，启用后要求 TLS 1.3、证书验证及 ECH 协商成功。未指定 `trustedCaFile` 时使用系统 CA。查询或握手失败会使连接失败。Cloudflare 终止 WSS 时，ECH 适用于 frpc 到 Cloudflare 这一跳，frps 无需配置 ECH。详情见 [WSS ECH 配置](README.md#encrypted-client-hello-for-wss)。
+
+frpc 在默认的 `info` 级别记录每个 WSS 连接器的首次成功 TLS 握手，重连时也会记录。日志包含 TLS 版本、密码套件、密钥交换组、ALPN、ECH 接受状态及证书验证结果。例如，`group=X25519MLKEM768` 表示实际协商了混合后量子密钥交换。
 
 ## 开发状态
 

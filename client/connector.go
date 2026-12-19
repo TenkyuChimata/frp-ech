@@ -82,9 +82,10 @@ type defaultConnectorImpl struct {
 	cfg *v1.ClientCommonConfig
 	ech *echConfigCache
 
-	muxSession *fmux.Session
-	quicConn   *quic.Conn
-	closeOnce  sync.Once
+	muxSession          *fmux.Session
+	quicConn            *quic.Conn
+	closeOnce           sync.Once
+	wssHandshakeLogOnce sync.Once
 }
 
 func NewConnector(ctx context.Context, cfg *v1.ClientCommonConfig) Connector {
@@ -234,8 +235,7 @@ func (c *defaultConnectorImpl) realConnect() (net.Conn, error) {
 		if !echEnabled {
 			dialOptions = append(dialOptions, libnet.WithTLSConfigAndPriority(100, tlsConfig))
 		}
-		// Make sure that if it is wss, the websocket hook is executed after the tls hook.
-		dialOptions = append(dialOptions, libnet.WithAfterHook(libnet.AfterHook{Hook: netpkg.DialHookWebsocket(protocol, tlsConfig.ServerName), Priority: 110}))
+		dialOptions = append(dialOptions, libnet.WithAfterHook(libnet.AfterHook{Hook: c.wssUpgradeHook(tlsConfig.ServerName), Priority: 110}))
 	default:
 		dialOptions = append(dialOptions, libnet.WithAfterHook(libnet.AfterHook{
 			Hook: netpkg.DialHookCustomTLSHeadByte(tlsConfig != nil, lo.FromPtr(c.cfg.Transport.TLS.DisableCustomTLSFirstByte)),
@@ -258,6 +258,30 @@ func (c *defaultConnectorImpl) realConnect() (net.Conn, error) {
 		return c.dialWSSWithECH(serverAddr, tlsConfig, dialOptions)
 	}
 	return libnet.DialContext(c.ctx, serverAddr, dialOptions...)
+}
+
+func (c *defaultConnectorImpl) wssUpgradeHook(host string) libnet.AfterHookFunc {
+	upgrade := netpkg.DialHookWebsocket("ws", host)
+	return func(ctx context.Context, conn net.Conn, addr string) (context.Context, net.Conn, error) {
+		nextCtx, ws, err := upgrade(ctx, conn, addr)
+		// Ordinary WSS performs its TLS handshake lazily during the upgrade.
+		// A completed TLS handshake is worth reporting even if the HTTP upgrade fails.
+		if tlsConn, ok := conn.(*tls.Conn); ok {
+			state := tlsConn.ConnectionState()
+			if state.HandshakeComplete {
+				c.wssHandshakeLogOnce.Do(func() {
+					group := "unavailable"
+					if state.CurveID != 0 {
+						group = state.CurveID.String()
+					}
+					xlog.FromContextSafe(ctx).Infof("WSS TLS handshake completed, version=%q cipher=%s group=%s alpn=%q echAccepted=%t certVerified=%t",
+						tls.VersionName(state.Version), tls.CipherSuiteName(state.CipherSuite), group, state.NegotiatedProtocol,
+						state.ECHAccepted, len(state.VerifiedChains) > 0)
+				})
+			}
+		}
+		return nextCtx, ws, err
+	}
 }
 
 func (c *defaultConnectorImpl) Close() error {

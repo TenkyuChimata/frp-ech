@@ -830,7 +830,9 @@ transport.tls.ech.enabled = true
 
 `frpc` queries the DNS HTTPS record for `transport.tls.serverName` or, by default, `serverAddr`. For nonstandard ports it queries `_<port>._https.<name>`. The HTTPS record supplies ECH configuration while `serverAddr`, `serverPort`, and `transport.proxyURL` still control where frpc dials. The lookup uses the top-level `dnsServer` or the system's configured DNS servers and needs a resolver that returns HTTPS records (type 65). ECH encrypts the TLS inner ClientHello. DNS queries and the ECH provider's public name can still be visible on the network.
 
-ECH is disabled by default. Enabling it requires certificate verification and uses the system CAs when no `trustedCaFile` is configured. If ECH discovery or negotiation fails, the connection fails. frpc caches configurations for the DNS TTL and can retry once with an authenticated replacement from the TLS endpoint or a refreshed DNS answer. Set `log.level = "debug"` to see successful ECH negotiation. When Cloudflare terminates WSS, only the frpc-to-Cloudflare TLS hop negotiates ECH. No frps configuration is needed.
+ECH is disabled by default. Enabling it requires certificate verification and uses the system CAs when no `trustedCaFile` is configured. If ECH discovery or negotiation fails, the connection fails. frpc caches configurations for the DNS TTL and can retry once with an authenticated replacement from the TLS endpoint or a refreshed DNS answer. When Cloudflare terminates WSS, only the frpc-to-Cloudflare TLS hop negotiates ECH. No frps configuration is needed.
+
+At the default `info` level, frpc logs the first successful TLS handshake for each WSS connector, including on reconnect. The log reports the TLS version, cipher suite, key exchange group, ALPN, ECH acceptance, and certificate verification. For example, `group=X25519MLKEM768` identifies a negotiated hybrid post-quantum key exchange.
 
 ### Hot-Reloading frpc configuration
 

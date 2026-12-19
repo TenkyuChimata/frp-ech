@@ -12,8 +12,6 @@ import (
 
 	libnet "github.com/fatedier/golib/net"
 	"golang.org/x/sync/singleflight"
-
-	"github.com/fatedier/frp/pkg/util/xlog"
 )
 
 type echConfigCache struct {
@@ -155,7 +153,6 @@ func dialECH(ctx context.Context, addr string, base *tls.Config, configList []by
 			if err := tlsConn.HandshakeContext(ctx); err != nil {
 				return ctx, nil, fmt.Errorf("WSS ECH handshake: %w", err)
 			}
-			xlog.FromContextSafe(ctx).Debugf("WSS negotiated TLS 1.3 with ECH for %s", config.ServerName)
 			return ctx, tlsConn, nil
 		},
 	}))
