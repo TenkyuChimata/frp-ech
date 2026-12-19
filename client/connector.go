@@ -81,6 +81,12 @@ type defaultConnectorImpl struct {
 	ctx context.Context
 	cfg *v1.ClientCommonConfig
 	ech *echConfigCache
+	dns *netpkg.DNSUpstream
+
+	dnsOnce    sync.Once
+	dnsErr     error
+	releaseDNS func()
+	standalone bool
 
 	muxSession          *fmux.Session
 	quicConn            *quic.Conn
@@ -89,15 +95,27 @@ type defaultConnectorImpl struct {
 }
 
 func NewConnector(ctx context.Context, cfg *v1.ClientCommonConfig) Connector {
-	return newConnector(ctx, cfg, &echConfigCache{})
+	connector := newConnector(ctx, cfg, &echConfigCache{}, nil)
+	connector.standalone = true
+	return connector
 }
 
-func newConnector(ctx context.Context, cfg *v1.ClientCommonConfig, ech *echConfigCache) Connector {
+func newConnector(ctx context.Context, cfg *v1.ClientCommonConfig, ech *echConfigCache, upstream *netpkg.DNSUpstream) *defaultConnectorImpl {
 	return &defaultConnectorImpl{
 		ctx: ctx,
 		cfg: cfg,
 		ech: ech,
+		dns: upstream,
 	}
+}
+
+func (c *defaultConnectorImpl) initDNS() error {
+	if c.standalone {
+		c.dnsOnce.Do(func() {
+			c.dns, c.releaseDNS, c.dnsErr = UseDNS(c.cfg.DNSServer)
+		})
+	}
+	return c.dnsErr
 }
 
 // Open opens an underlying connection to the server.
@@ -105,6 +123,9 @@ func newConnector(ctx context.Context, cfg *v1.ClientCommonConfig, ech *echConfi
 // After the underlying connection is established, you can call Connect() to get a stream.
 // If TCPMux isn't enabled, the underlying connection is nil, you will get a new real TCP connection every time you call Connect().
 func (c *defaultConnectorImpl) Open() error {
+	if err := c.initDNS(); err != nil {
+		return err
+	}
 	xl := xlog.FromContextSafe(c.ctx)
 
 	// special for quic
@@ -171,6 +192,9 @@ func (c *defaultConnectorImpl) Open() error {
 
 // Connect returns a stream from the underlying connection, or a new TCP connection if TCPMux isn't enabled.
 func (c *defaultConnectorImpl) Connect() (net.Conn, error) {
+	if err := c.initDNS(); err != nil {
+		return nil, err
+	}
 	if c.quicConn != nil {
 		stream, err := c.quicConn.OpenStreamSync(context.Background())
 		if err != nil {
@@ -286,6 +310,12 @@ func (c *defaultConnectorImpl) wssUpgradeHook(host string) libnet.AfterHookFunc 
 
 func (c *defaultConnectorImpl) Close() error {
 	c.closeOnce.Do(func() {
+		if c.standalone {
+			c.dnsOnce.Do(func() { c.dnsErr = net.ErrClosed })
+			if c.releaseDNS != nil {
+				c.releaseDNS()
+			}
+		}
 		if c.quicConn != nil {
 			_ = c.quicConn.CloseWithError(0, "")
 		}

@@ -23,12 +23,12 @@ import (
 )
 
 func EnableCompatibilityMode() {
-	fixTimezone()
-	fixDNSResolver()
+	EnableTimezoneCompatibility()
+	EnableDNSCompatibility()
 }
 
-// fixTimezone is used to try our best to fix timezone issue on some Android devices.
-func fixTimezone() {
+// EnableTimezoneCompatibility fixes time zone discovery on some Android devices.
+func EnableTimezoneCompatibility() {
 	out, err := exec.Command("/system/bin/getprop", "persist.sys.timezone").Output()
 	if err != nil {
 		return
@@ -40,10 +40,10 @@ func fixTimezone() {
 	time.Local = loc
 }
 
-// fixDNSResolver will first attempt to resolve google.com to check if the current DNS is available.
+// EnableDNSCompatibility will first attempt to resolve google.com to check if the current DNS is available.
 // If it is not available, it will default to using 8.8.8.8 as the DNS server.
 // This is a workaround for the issue that golang can't get the default DNS servers on Android.
-func fixDNSResolver() {
+func EnableDNSCompatibility() {
 	// First, we attempt to resolve a domain. If resolution is successful, no modifications are necessary.
 	// In real-world scenarios, users may have already configured /etc/resolv.conf, or compiled directly
 	// in the Android environment instead of using cross-platform compilation, so this issue does not arise.

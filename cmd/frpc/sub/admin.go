@@ -64,6 +64,12 @@ func NewAdminCommand(name, short string, handler func(*v1.ClientCommonConfig) er
 				os.Exit(1)
 			}
 
+			release, err := useCommandDNS(cfg.DNSServer)
+			if err != nil {
+				fmt.Println(err)
+				os.Exit(1)
+			}
+			defer release()
 			if err := handler(cfg); err != nil {
 				fmt.Println(err)
 				os.Exit(1)

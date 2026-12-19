@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -35,6 +36,7 @@ import (
 	"github.com/fatedier/frp/pkg/config/v1/validation"
 	"github.com/fatedier/frp/pkg/policy/security"
 	"github.com/fatedier/frp/pkg/util/log"
+	"github.com/fatedier/frp/pkg/util/system"
 	"github.com/fatedier/frp/pkg/util/version"
 )
 
@@ -70,7 +72,7 @@ var rootCmd = &cobra.Command{
 		// If cfgDir is not empty, run multiple frpc service for each config file in cfgDir.
 		// Note that it's only designed for testing. It's not guaranteed to be stable.
 		if cfgDir != "" {
-			_ = runMultipleClients(cfgDir, unsafeFeatures)
+			_ = runMultipleClients(cfgDir)
 			return nil
 		}
 
@@ -84,25 +86,53 @@ var rootCmd = &cobra.Command{
 	},
 }
 
-func runMultipleClients(cfgDir string, unsafeFeatures *security.UnsafeFeatures) error {
+func runMultipleClients(cfgDir string) error {
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	// Each frpc process has one DNS policy, including lookups made inside
+	// dependencies. Isolate directory entries so their policies cannot mix.
 	var wg sync.WaitGroup
-	err := filepath.WalkDir(cfgDir, func(path string, d fs.DirEntry, err error) error {
+	err = filepath.WalkDir(cfgDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return nil
 		}
-		wg.Add(1)
-		time.Sleep(time.Millisecond)
-		go func() {
-			defer wg.Done()
-			err := runClient(path, unsafeFeatures)
-			if err != nil {
-				fmt.Printf("frpc service error for config file [%s]\n", path)
+		wg.Go(func() {
+			args := make([]string, 0, 3+2*len(allowUnsafe))
+			args = append(args, "-c", path, fmt.Sprintf("--strict_config=%t", strictConfigMode))
+			for _, feature := range allowUnsafe {
+				args = append(args, "--allow-unsafe", feature)
 			}
-		}()
+			cmd := exec.CommandContext(ctx, executable, args...)
+			cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+			cmd.WaitDelay = time.Second
+			cmd.Cancel = func() error {
+				if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+					return cmd.Process.Kill()
+				}
+				return nil
+			}
+			if err := cmd.Run(); err != nil && ctx.Err() == nil {
+				fmt.Printf("frpc service error for config file [%s]: %v\n", path, err)
+			}
+		})
 		return nil
 	})
 	wg.Wait()
 	return err
+}
+
+func useCommandDNS(dnsServer string) (func(), error) {
+	if dnsServer == "" {
+		system.EnableDNSCompatibility()
+		return func() {}, nil
+	}
+	_, release, err := client.UseDNS(dnsServer)
+	return release, err
 }
 
 func Execute() {
@@ -188,6 +218,9 @@ func startServiceWithAggregator(
 	unsafeFeatures *security.UnsafeFeatures,
 	cfgFile string,
 ) error {
+	if cfg.DNSServer == "" {
+		system.EnableDNSCompatibility()
+	}
 	log.InitLogger(cfg.Log.To, cfg.Log.Level, int(cfg.Log.MaxDays), cfg.Log.DisablePrintColor)
 
 	if cfgFile != "" {

@@ -15,6 +15,7 @@
 package sub
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -47,9 +48,12 @@ var natholeDiscoveryCmd = &cobra.Command{
 	Use:   "discover",
 	Short: "Discover nathole information from stun server",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		// ignore error here, because we can use command line parameters
 		cfg, _, _, _, err := config.LoadClientConfig(cfgFile, strictConfigMode)
 		if err != nil {
+			// The flags are sufficient when the default config is absent.
+			if cmd.Flags().Changed("config") || !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
 			cfg = &v1.ClientCommonConfig{}
 			if err := cfg.Complete(); err != nil {
 				fmt.Printf("failed to complete config: %v\n", err)
@@ -64,6 +68,12 @@ var natholeDiscoveryCmd = &cobra.Command{
 			fmt.Println(err)
 			os.Exit(1)
 		}
+
+		release, err := useCommandDNS(cfg.DNSServer)
+		if err != nil {
+			return err
+		}
+		defer release()
 
 		addrs, localAddr, err := nathole.Discover([]string{cfg.NatHoleSTUNServer}, natHoleLocalAddr)
 		if err != nil {

@@ -26,13 +26,20 @@ func echQueryName(serverName string, port int) (string, error) {
 	return strings.ToLower(name), nil
 }
 
-func lookupECHConfig(ctx context.Context, name, dnsServer string, port int) ([]byte, time.Duration, error) {
-	servers := []string{netpkg.DNSAddress(dnsServer)}
-	if dnsServer == "" {
-		var err error
-		servers, err = systemDNSServers()
+func lookupECHConfig(ctx context.Context, name string, upstream *netpkg.DNSUpstream, port int) ([]byte, time.Duration, error) {
+	upstreams := []*netpkg.DNSUpstream{upstream}
+	if upstream == nil {
+		servers, err := systemDNSServers()
 		if err != nil {
 			return nil, 0, fmt.Errorf("read system DNS servers (use dnsServer to specify one): %w", err)
+		}
+		upstreams = make([]*netpkg.DNSUpstream, 0, len(servers))
+		for _, server := range servers {
+			resolver, err := netpkg.NewDNSUpstream(server, nil)
+			if err != nil {
+				return nil, 0, fmt.Errorf("invalid system DNS server: %w", err)
+			}
+			upstreams = append(upstreams, resolver)
 		}
 	}
 
@@ -50,7 +57,7 @@ func lookupECHConfig(ctx context.Context, name, dnsServer string, port int) ([]b
 		record := findECHRecord(response, name, port)
 		if record == nil {
 			var err error
-			response, err = queryHTTPS(ctx, name, servers)
+			response, err = queryHTTPS(ctx, name, upstreams)
 			if err != nil {
 				return nil, 0, err
 			}
@@ -140,35 +147,25 @@ func echServiceConfig(rr *dns.HTTPS, port int) []byte {
 	return configList
 }
 
-func queryHTTPS(ctx context.Context, name string, servers []string) (*dns.Msg, error) {
-	if len(servers) == 0 {
+func queryHTTPS(ctx context.Context, name string, upstreams []*netpkg.DNSUpstream) (*dns.Msg, error) {
+	if len(upstreams) == 0 {
 		return nil, fmt.Errorf("no system DNS servers found; set dnsServer")
 	}
 	query := new(dns.Msg).SetQuestion(name, dns.TypeHTTPS)
-	udp := &dns.Client{Timeout: 2 * time.Second}
-	tcp := &dns.Client{Net: "tcp", Timeout: 2 * time.Second}
 	var lastErr error
-	for _, server := range servers {
+	for _, upstream := range upstreams {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		response, _, err := udp.ExchangeContext(ctx, query, server)
-		if err == nil && response.Truncated {
-			response, _, err = tcp.ExchangeContext(ctx, query, server)
-		}
-		switch {
-		case err != nil:
+		response, err := upstream.Exchange(ctx, query)
+		if err != nil {
 			lastErr = err
-		case !response.Response || response.Truncated || response.Opcode != dns.OpcodeQuery || len(response.Question) != 1:
-			lastErr = fmt.Errorf("invalid DNS response")
-		case response.Question[0].Qtype != dns.TypeHTTPS || response.Question[0].Qclass != dns.ClassINET ||
-			!strings.EqualFold(response.Question[0].Name, name):
-			lastErr = fmt.Errorf("DNS response question does not match the query")
-		case response.Rcode == dns.RcodeSuccess || response.Rcode == dns.RcodeNameError:
-			return response, nil
-		default:
-			lastErr = fmt.Errorf("DNS response code %s (%d)", dns.RcodeToString[response.Rcode], response.Rcode)
+			continue
 		}
+		if response.Rcode == dns.RcodeSuccess || response.Rcode == dns.RcodeNameError {
+			return response, nil
+		}
+		lastErr = fmt.Errorf("DNS response code %s (%d)", dns.RcodeToString[response.Rcode], response.Rcode)
 	}
 	return nil, fmt.Errorf("query HTTPS record for %s: %w", name, lastErr)
 }

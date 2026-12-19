@@ -12,6 +12,8 @@ import (
 
 	libnet "github.com/fatedier/golib/net"
 	"golang.org/x/sync/singleflight"
+
+	netpkg "github.com/fatedier/frp/pkg/util/net"
 )
 
 type echConfigCache struct {
@@ -26,8 +28,8 @@ type echCachedConfig struct {
 	expires    time.Time
 }
 
-func (c *echConfigCache) get(ctx context.Context, name, dnsServer string, port int) (*echCachedConfig, error) {
-	key := name + "\x00" + dnsServer
+func (c *echConfigCache) get(ctx context.Context, name string, upstream *netpkg.DNSUpstream, port int) (*echCachedConfig, error) {
+	key := fmt.Sprintf("%s:%d", name, port)
 	cached := func() *echCachedConfig {
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -44,7 +46,7 @@ func (c *echConfigCache) get(ctx context.Context, name, dnsServer string, port i
 			return entry, nil
 		}
 		start := time.Now()
-		configList, ttl, err := lookupECHConfig(ctx, name, dnsServer, port)
+		configList, ttl, err := lookupECHConfig(ctx, name, upstream, port)
 		if err != nil {
 			return nil, err
 		}
@@ -80,8 +82,8 @@ func (c *defaultConnectorImpl) dialWSSWithECH(addr string, tlsConfig *tls.Config
 	if err != nil {
 		return nil, err
 	}
-	dnsServer, port := c.cfg.DNSServer, c.cfg.ServerPort
-	entry, err := c.ech.get(ctx, name, dnsServer, port)
+	port := c.cfg.ServerPort
+	entry, err := c.ech.get(ctx, name, c.dns, port)
 	if err != nil {
 		return nil, fmt.Errorf("discover ECH configuration: %w", err)
 	}
@@ -109,7 +111,7 @@ func (c *defaultConnectorImpl) dialWSSWithECH(addr string, tlsConfig *tls.Config
 	// The provider can reject ECH without sending a replacement. Try fresh DNS
 	// once, and keep ECH required on the new connection.
 	c.ech.replace(entry, nil)
-	fresh, lookupErr := c.ech.get(ctx, name, dnsServer, port)
+	fresh, lookupErr := c.ech.get(ctx, name, c.dns, port)
 	if lookupErr != nil {
 		return nil, fmt.Errorf("ECH rejected and DNS refresh failed: %w", lookupErr)
 	}

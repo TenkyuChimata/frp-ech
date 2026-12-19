@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -48,7 +49,7 @@ var _ = ginkgo.Describe("[Feature: Client-Server] WSS with ECH", func() {
 	f := framework.NewDefaultFramework()
 
 	ginkgo.DescribeTable("negotiates TLS 1.3 and ECH through a TLS-terminating reverse proxy",
-		func(mux, useProxy bool) {
+		func(mux, useProxy bool, dnsTransport string) {
 			serverConf := consts.DefaultServerConfig + fmt.Sprintf("\ntransport.tcpMux = %t\n", mux)
 			f.RunProcesses(serverConf, nil)
 			frps := &url.URL{Scheme: "http", Host: fmt.Sprintf("127.0.0.1:%d", f.PortByName(consts.PortServerName))}
@@ -62,7 +63,7 @@ var _ = ginkgo.Describe("[Feature: Client-Server] WSS with ECH", func() {
 			}
 			edge, upgrades := testECHEdge(tlsConfig, httputil.NewSingleHostReverseProxy(frps))
 			port := edge.Listener.Addr().(*net.TCPAddr).Port
-			dnsAddr, queries := testECHDNS(port, echOriginName, func(n int32) []byte {
+			dnsAddr, queries, addressQueries := testECHDNS(f, dnsTransport, port, echOriginName, func(n int32) []byte {
 				if mux || n == 1 {
 					return oldList
 				}
@@ -70,7 +71,18 @@ var _ = ginkgo.Describe("[Feature: Client-Server] WSS with ECH", func() {
 			})
 
 			remotePort := f.AllocPort()
-			conf := testECHClientConfig(port, echOriginName, dnsAddr, caPath) + fmt.Sprintf("\ntransport.tcpMux = %t\ntransport.poolCount = 2\n", mux)
+			addr := echOriginName
+			if useProxy {
+				addr = "127.0.0.1"
+			}
+			conf := testECHClientConfig(port, addr, echOriginName, dnsAddr, caPath) +
+				fmt.Sprintf("\ntransport.tcpMux = %t\ntransport.poolCount = 2\n", mux)
+			var adminPort, metricsPort int
+			if !useProxy {
+				adminPort, metricsPort = f.AllocPort(), f.AllocPort()
+				conf += fmt.Sprintf("webServer.addr = %q\nwebServer.port = %d\n", echOriginName, adminPort)
+				conf += fmt.Sprintf("metricsServer.addr = %q\nmetricsServer.port = %d\n", echOriginName, metricsPort)
+			}
 			var connects *atomic.Int32
 			if useProxy {
 				var proxyURL string
@@ -91,6 +103,13 @@ remotePort = %d
 			framework.ExpectNoError(err)
 			framework.ExpectNoError(frpc.WaitForOutput("[ech-test] start proxy success", 1, 10*time.Second), frpc.Output())
 			framework.NewRequestExpect(f).Port(remotePort).Ensure()
+			gomega.Expect(frpc.Output()).To(gomega.ContainSubstring("DNS transport=" + dnsTransport))
+			if !useProxy {
+				gomega.Expect(addressQueries.Load()).To(gomega.BeNumerically(">=", 6))
+				for _, port := range []int{adminPort, metricsPort} {
+					framework.ExpectNoError(framework.WaitForTCPReady(fmt.Sprintf("127.0.0.1:%d", port), time.Second))
+				}
+			}
 
 			var upgrade echUpgrade
 			gomega.Eventually(upgrades).Should(gomega.Receive(&upgrade))
@@ -117,11 +136,15 @@ remotePort = %d
 				// Without mux, the first rejection refreshes DNS and pooled
 				// work connections reuse the fresh config through CONNECT.
 				gomega.Expect(queries.Load()).To(gomega.Equal(int32(2)))
-				gomega.Expect(connects.Load()).To(gomega.BeNumerically(">=", 3))
+				if useProxy {
+					gomega.Expect(connects.Load()).To(gomega.BeNumerically(">=", 3))
+				}
 			}
 		},
-		ginkgo.Entry("with authenticated key rotation and multiplexed reconnect", true, false),
-		ginkgo.Entry("with DNS refresh, HTTP CONNECT, and a non-multiplexed pool", false, true),
+		ginkgo.Entry("with legacy DNS, authenticated key rotation, and multiplexed reconnect", true, false, "UDP/TCP"),
+		ginkgo.Entry("with legacy DNS refresh, HTTP CONNECT, and a non-multiplexed pool", false, true, "UDP/TCP"),
+		ginkgo.Entry("with DoT, authenticated key rotation, and multiplexed reconnect", true, false, "DoT"),
+		ginkgo.Entry("with DoH refresh and a non-multiplexed pool", false, false, "DoH"),
 	)
 
 	ginkgo.DescribeTable("fails before the WebSocket upgrade",
@@ -133,8 +156,8 @@ remotePort = %d
 			}
 			edge, upgrades := testECHEdge(tlsConfig, http.NotFoundHandler())
 			port := edge.Listener.Addr().(*net.TCPAddr).Port
-			dnsAddr, queries := testECHDNS(port, name, func(int32) []byte { return configList })
-			conf := testECHClientConfig(port, name, dnsAddr, caPath)
+			dnsAddr, queries, _ := testECHDNS(f, "UDP/TCP", port, name, func(int32) []byte { return configList })
+			conf := testECHClientConfig(port, "127.0.0.1", name, dnsAddr, caPath)
 			frpc, _, err := f.StartFrpc("-c", f.GenerateConfigFile(conf))
 			framework.ExpectNoError(err)
 			framework.ExpectNoError(frpc.WaitForOutput(wantError, 1, 5*time.Second), frpc.Output())
@@ -148,6 +171,47 @@ remotePort = %d
 		ginkgo.Entry("when the edge rejects ECH", echOriginName, false, "server rejected ECH"),
 		ginkgo.Entry("when the inner certificate hostname is invalid", "wrong.example.test", true, "x509: certificate is valid for"),
 	)
+
+	ginkgo.DescribeTable("fails closed when the encrypted DNS certificate is untrusted",
+		func(protocol string) {
+			for _, ech := range []bool{true, false} {
+				dnsAddr, queries, addressQueries := testECHDNS(f, protocol, 443, echOriginName, func(int32) []byte { return nil })
+				f.SetEnvs(nil)
+				conf := testECHClientConfig(443, echOriginName, echOriginName, dnsAddr, "")
+				if !ech {
+					conf = strings.Replace(conf, "transport.tls.ech.enabled = true", "transport.tls.ech.enabled = false", 1)
+				}
+				frpc, _, err := f.StartFrpc("-c", f.GenerateConfigFile(conf))
+				framework.ExpectNoError(err)
+				framework.ExpectNoError(frpc.WaitForOutput("certificate signed by unknown authority", 1, 5*time.Second), frpc.Output())
+				gomega.Eventually(frpc.Done()).Should(gomega.BeClosed())
+				gomega.Expect(frpc.Output()).To(gomega.ContainSubstring("DNS transport=" + protocol))
+				gomega.Expect(queries.Load()).To(gomega.BeZero())
+				gomega.Expect(addressQueries.Load()).To(gomega.BeZero())
+			}
+		},
+		ginkgo.Entry("DoT", "DoT"),
+		ginkgo.Entry("DoH", "DoH"),
+	)
+
+	ginkgo.It("uses independent DNS policies for config directory entries", func() {
+		dir := filepath.Join(f.TempDirectory, "clients")
+		framework.ExpectNoError(os.Mkdir(dir, 0o700))
+		port := f.AllocPort()
+		dotAddr, _, dotQueries := testECHDNS(f, "DoT", port, echOriginName, nil)
+		plainAddr, _, plainQueries := testECHDNS(f, "UDP/TCP", port, echOriginName, nil)
+		for name, resolver := range map[string]string{"dot": dotAddr, "plain": plainAddr} {
+			conf := fmt.Sprintf("serverAddr = %q\nserverPort = %d\ndnsServer = %q\n", echOriginName, port, resolver)
+			framework.ExpectNoError(os.WriteFile(filepath.Join(dir, name+".toml"), []byte(conf), 0o600))
+		}
+		frpc, _, err := f.StartFrpc("--config_dir", dir)
+		framework.ExpectNoError(err)
+		gomega.Eventually(frpc.Done(), 5*time.Second).Should(gomega.BeClosed())
+		gomega.Expect(frpc.Output()).To(gomega.ContainSubstring("DNS transport=DoT"))
+		gomega.Expect(frpc.Output()).To(gomega.ContainSubstring("DNS transport=UDP/TCP"))
+		gomega.Expect(dotQueries.Load()).To(gomega.BeNumerically(">=", 2))
+		gomega.Expect(plainQueries.Load()).To(gomega.BeNumerically(">=", 2))
+	})
 
 	ginkgo.It("reports ordinary WSS TLS even when the HTTP upgrade fails", func() {
 		tlsConfig, _ := testECHTLSConfig(f.TempDirectory)
@@ -182,9 +246,9 @@ func expectWSSTLSLog(output string, state tls.ConnectionState, certVerified bool
 	gomega.Expect(output).To(gomega.MatchRegexp(`\[I\][^\n]*` + regexp.QuoteMeta(message) + `\r?\n`))
 }
 
-func testECHClientConfig(port int, name, dnsAddr, caPath string) string {
+func testECHClientConfig(port int, addr, name, dnsAddr, caPath string) string {
 	return fmt.Sprintf(`
-serverAddr = "127.0.0.1"
+serverAddr = %q
 serverPort = %d
 dnsServer = %q
 transport.protocol = "wss"
@@ -193,7 +257,7 @@ transport.tls.trustedCaFile = %q
 transport.tls.ech.enabled = true
 log.level = "info"
 log.disablePrintColor = true
-`, port, dnsAddr, name, caPath)
+`, addr, port, dnsAddr, name, caPath)
 }
 
 func testECHKey(id uint8, sendRetry bool) (tls.EncryptedClientHelloKey, []byte) {
@@ -263,16 +327,19 @@ func testECHEdge(config *tls.Config, backend http.Handler) (*httptest.Server, <-
 	return edge, upgrades
 }
 
-func testECHDNS(port int, name string, list func(int32) []byte) (string, *atomic.Int32) {
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
-	framework.ExpectNoError(err)
-	ready := make(chan struct{})
-	count := new(atomic.Int32)
+func testECHDNS(f *framework.Framework, protocol string, port int, name string, list func(int32) []byte) (
+	string, *atomic.Int32, *atomic.Int32,
+) {
+	count, addresses := new(atomic.Int32), new(atomic.Int32)
 	owner := fmt.Sprintf("_%d._https.%s.", port, name)
-	server := &dns.Server{PacketConn: pc, NotifyStartedFunc: func() { close(ready) }}
-	server.Handler = dns.HandlerFunc(func(w dns.ResponseWriter, q *dns.Msg) {
+	if port == 443 {
+		owner = dns.Fqdn(name)
+	}
+	answer := func(q *dns.Msg) *dns.Msg {
 		reply := new(dns.Msg).SetReply(q)
-		if q.Question[0].Name == owner && q.Question[0].Qtype == dns.TypeHTTPS {
+		question := q.Question[0]
+		switch {
+		case question.Name == owner && question.Qtype == dns.TypeHTTPS:
 			reply.Answer = []dns.RR{&dns.HTTPS{SVCB: dns.SVCB{
 				Hdr:      dns.RR_Header{Name: owner, Rrtype: dns.TypeHTTPS, Class: dns.ClassINET, Ttl: 300},
 				Priority: 1,
@@ -283,16 +350,86 @@ func testECHDNS(port int, name string, list func(int32) []byte) (string, *atomic
 					&dns.SVCBECHConfig{ECH: list(count.Add(1))},
 				},
 			}}}
+		case question.Name == dns.Fqdn(name) && question.Qtype == dns.TypeA:
+			addresses.Add(1)
+			reply.Answer = []dns.RR{&dns.A{
+				Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60},
+				A:   net.IPv4(127, 0, 0, 1),
+			}}
+		case question.Name == dns.Fqdn(name) && question.Qtype == dns.TypeAAAA:
+			addresses.Add(1)
 		}
-		_ = w.WriteMsg(reply)
-	})
+		return reply
+	}
+
+	var config *tls.Config
+	if protocol != "UDP/TCP" {
+		var gen cert.SelfSignedCertGenerator
+		generated, err := gen.Generate("127.0.0.1")
+		framework.ExpectNoError(err)
+		certificate, err := tls.X509KeyPair(generated.Cert, generated.Key)
+		framework.ExpectNoError(err)
+		config = &tls.Config{Certificates: []tls.Certificate{certificate}}
+		ca, err := os.CreateTemp(f.TempDirectory, "dns-ca-*.pem")
+		framework.ExpectNoError(err)
+		_, err = ca.Write(generated.CACert)
+		framework.ExpectNoError(err)
+		framework.ExpectNoError(ca.Close())
+		f.SetEnvs([]string{"SSL_CERT_FILE=" + ca.Name()})
+	}
+	if protocol == "DoH" {
+		doh := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost || r.URL.Path != "/dns-query" ||
+				r.Header.Get("Content-Type") != "application/dns-message" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			body, err := io.ReadAll(r.Body)
+			query := new(dns.Msg)
+			if err != nil || query.Unpack(body) != nil || len(query.Question) != 1 {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			payload, err := answer(query).Pack()
+			if err != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/dns-message")
+			_, _ = w.Write(payload)
+		}))
+		doh.TLS, doh.EnableHTTP2 = config, true
+		doh.StartTLS()
+		ginkgo.DeferCleanup(doh.Close)
+		return doh.URL + "/dns-query", count, addresses
+	}
+
+	ready := make(chan struct{})
+	server := &dns.Server{
+		NotifyStartedFunc: func() { close(ready) },
+		Handler: dns.HandlerFunc(func(w dns.ResponseWriter, q *dns.Msg) {
+			_ = w.WriteMsg(answer(q))
+		}),
+	}
+	var address string
+	if protocol == "DoT" {
+		listener, err := tls.Listen("tcp4", "127.0.0.1:0", config)
+		framework.ExpectNoError(err)
+		server.Listener = listener
+		address = "tls://" + listener.Addr().String()
+	} else {
+		pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+		framework.ExpectNoError(err)
+		server.PacketConn = pc
+		address = pc.LocalAddr().String()
+	}
 	go func() {
 		defer ginkgo.GinkgoRecover()
 		framework.ExpectNoError(server.ActivateAndServe())
 	}()
 	ginkgo.DeferCleanup(server.Shutdown)
 	gomega.Eventually(ready).Should(gomega.BeClosed())
-	return pc.LocalAddr().String(), count
+	return address, count, addresses
 }
 
 func testECHConnectProxy(target string) (string, *atomic.Int32) {

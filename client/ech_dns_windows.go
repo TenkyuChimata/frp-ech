@@ -2,13 +2,12 @@ package client
 
 import (
 	"errors"
+	"net"
 	"slices"
 	"strconv"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
-
-	netpkg "github.com/fatedier/frp/pkg/util/net"
 )
 
 func systemDNSServers() ([]string, error) {
@@ -38,7 +37,7 @@ func systemDNSServers() ([]string, error) {
 				if ip.To4() == nil && ip.IsLinkLocalUnicast() {
 					host += "%" + strconv.FormatUint(uint64(adapter.Ipv6IfIndex), 10)
 				}
-				address := netpkg.DNSAddress(host)
+				address := net.JoinHostPort(host, "53")
 				if !slices.Contains(servers, address) {
 					servers = append(servers, address)
 				}

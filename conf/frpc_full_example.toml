@@ -170,7 +170,14 @@ transport.tls.enable = true
 # transport.heartbeatTimeout = 90
 
 # DNS server for frpc hostname resolution and WSS ECH discovery. Defaults to system DNS.
+# Choose one value. A bare address uses UDP/TCP, tls:// uses DoT, and https:// uses DoH.
+# Encrypted resolvers use the system CA trust store and never fall back to plaintext.
+# With a resolver hostname, system DNS bootstraps only that hostname. An IP literal avoids bootstrap.
 # dnsServer = "192.168.2.1"
+# dnsServer = "tls://1.1.1.1"
+# dnsServer = "tls://one.one.one.one:853"
+# dnsServer = "https://1.1.1.1/dns-query"
+# dnsServer = "https://cloudflare-dns.com/dns-query"
 
 # Proxy names you want to start.
 # Default is empty, means all proxies.

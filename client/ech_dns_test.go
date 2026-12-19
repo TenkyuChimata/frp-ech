@@ -10,6 +10,8 @@ import (
 
 	"github.com/miekg/dns"
 	"github.com/stretchr/testify/require"
+
+	netpkg "github.com/fatedier/frp/pkg/util/net"
 )
 
 func TestECHQueryName(t *testing.T) {
@@ -39,7 +41,7 @@ func TestECHQueryName(t *testing.T) {
 func TestLookupECHConfig(t *testing.T) {
 	const name, alias, target = "wss.example.", "alias.example.", "target.example."
 	var udp, tcp atomic.Int32
-	server := serveECHTestDNS(t, func(w dns.ResponseWriter, q *dns.Msg) {
+	addr := serveECHTestDNS(t, func(w dns.ResponseWriter, q *dns.Msg) {
 		reply := new(dns.Msg).SetReply(q)
 		switch q.Question[0].Name {
 		case name:
@@ -73,6 +75,8 @@ func TestLookupECHConfig(t *testing.T) {
 		_ = w.WriteMsg(reply)
 	})
 
+	server, err := netpkg.NewDNSUpstream(addr, nil)
+	require.NoError(t, err)
 	config, ttl, err := lookupECHConfig(t.Context(), name, server, 443)
 	require.NoError(t, err)
 	require.Equal(t, []byte{7}, config)
@@ -95,11 +99,13 @@ func TestECHConfigCache(t *testing.T) {
 	var queries atomic.Int32
 	var ttl atomic.Uint32
 	ttl.Store(300)
-	server := serveECHTestDNS(t, func(w dns.ResponseWriter, q *dns.Msg) {
+	addr := serveECHTestDNS(t, func(w dns.ResponseWriter, q *dns.Msg) {
 		reply := new(dns.Msg).SetReply(q)
 		reply.Answer = []dns.RR{echTestRR(name, ttl.Load(), 1, ".", []byte{byte(queries.Add(1))})}
 		_ = w.WriteMsg(reply)
 	})
+	server, err := netpkg.NewDNSUpstream(addr, nil)
+	require.NoError(t, err)
 	cache := &echConfigCache{}
 	const dials = 10
 	var wg sync.WaitGroup

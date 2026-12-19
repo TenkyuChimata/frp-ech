@@ -67,12 +67,26 @@ serverPort = 443
 transport.protocol = "wss"
 transport.tls.useSystemCa = true
 transport.tls.ech.enabled = true
-# dnsServer = "192.168.2.1"
+dnsServer = "https://1.1.1.1/dns-query"
 ```
 
-frpc 使用现有的 `dnsServer` 或系统 DNS 查询 HTTPS 记录（Type 65），查询名默认取 `serverAddr`，可通过 `transport.tls.serverName` 指定。端口非 443 时查询 `_<port>._https.<name>`。ECH 默认关闭，启用后要求 TLS 1.3、证书验证及 ECH 协商成功。未指定 `trustedCaFile` 时使用系统 CA。查询或握手失败会使连接失败。Cloudflare 终止 WSS 时，ECH 适用于 frpc 到 Cloudflare 这一跳，frps 无需配置 ECH。详情见 [WSS ECH 配置](README.md#encrypted-client-hello-for-wss)。
+frpc 使用 `dnsServer` 指定的上游查询 HTTPS 记录（Type 65），省略时使用系统 DNS。查询名默认取 `serverAddr`，可通过 `transport.tls.serverName` 指定。端口非 443 时查询 `_<port>._https.<name>`。ECH 默认关闭，启用后要求 TLS 1.3、证书验证及 ECH 协商成功。未指定 `trustedCaFile` 时使用系统 CA。查询或握手失败会使连接失败。Cloudflare 终止 WSS 时，ECH 适用于 frpc 到 Cloudflare 这一跳，frps 无需配置 ECH。详情见 [WSS ECH 配置](README.md#encrypted-client-hello-for-wss)。
 
 frpc 在默认的 `info` 级别记录每个 WSS 连接器的首次成功 TLS 握手，重连时也会记录。日志包含 TLS 版本、密码套件、密钥交换组、ALPN、ECH 接受状态及证书验证结果。例如，`group=X25519MLKEM768` 表示实际协商了混合后量子密钥交换。
+
+## frpc 的 DNS 解析
+
+在 `frpc.toml` 顶层设置 `dnsServer`，同时指定普通域名解析和 WSS ECH 发现使用的 DNS 上游。省略该项或留空时使用系统 DNS。以下形式任选一种。
+
+| 配置值 | 传输协议 |
+| --- | --- |
+| `"1.1.1.1"` 或 `"192.168.2.1:5353"` | 明文 DNS。默认使用 UDP 53，响应被截断时改用 TCP。 |
+| `"tls://1.1.1.1"` 或 `"tls://one.one.one.one:853"` | DNS over TLS（DoT），默认端口 853。 |
+| `"https://1.1.1.1/dns-query"` 或 `"https://cloudflare-dns.com/dns-query"` | DNS over HTTPS（DoH），默认端口 443，省略路径时使用 `/dns-query`。 |
+
+在 URL 中或指定端口时，用方括号括起 IPv6 地址，例如 `https://[2606:4700:4700::1111]/dns-query`。DoT 和 DoH 使用系统信任库校验证书与配置中的域名或 IP 是否匹配。配置上游域名时，由系统解析器或本机 hosts 文件引导解析上游自身。选用证书覆盖的上游 IP 可跳过引导查询。加密上游不可用时，应用域名查询失败，不会改用明文 DNS 或系统 DNS。DoH 直连配置的端点并拒绝重定向。
+
+启动时的 `info` 日志会显示 `DNS transport=DoH`、`DNS transport=DoT`、`DNS transport=UDP/TCP` 或 `DNS transport=system`。修改 DNS 设置后需重启 frpc。`--config_dir` 为每份配置启动独立的 frpc 进程，使它们可以使用各自的 DNS 设置。由远端 CONNECT 或 SOCKS 代理执行的解析取决于代理自身的设置。
 
 ## 开发状态
 

@@ -20,3 +20,9 @@ package system
 // For example, on Android, the inability to obtain the correct time zone will result in incorrect log time output.
 func EnableCompatibilityMode() {
 }
+
+// EnableTimezoneCompatibility initializes platform-specific time zone settings.
+func EnableTimezoneCompatibility() {}
+
+// EnableDNSCompatibility initializes platform-specific system DNS settings.
+func EnableDNSCompatibility() {}

@@ -96,22 +96,6 @@ type ServiceOptions struct {
 	HandleWorkConnCb func(*v1.ProxyBaseConfig, net.Conn, *msg.StartWorkConn) bool
 }
 
-// setServiceOptionsDefault sets the default values for ServiceOptions.
-func setServiceOptionsDefault(options *ServiceOptions) error {
-	if options.Common != nil {
-		if err := options.Common.Complete(); err != nil {
-			return err
-		}
-	}
-	if options.ConnectorCreator == nil {
-		ech := &echConfigCache{}
-		options.ConnectorCreator = func(ctx context.Context, cfg *v1.ClientCommonConfig) Connector {
-			return newConnector(ctx, cfg, ech)
-		}
-	}
-	return nil
-}
-
 // Service is the client service that connects to frps and provides proxy services.
 type Service struct {
 	ctlMu sync.RWMutex
@@ -125,6 +109,9 @@ type Service struct {
 
 	// Auth runtime and encryption materials
 	auth *auth.ClientAuth
+
+	dns        *netpkg.DNSUpstream
+	releaseDNS func()
 
 	// web server for admin UI and apis
 	webServer     *httppkg.Server
@@ -169,7 +156,7 @@ type Service struct {
 }
 
 func NewService(options ServiceOptions) (*Service, error) {
-	if err := setServiceOptionsDefault(&options); err != nil {
+	if err := options.Common.Complete(); err != nil {
 		return nil, err
 	}
 
@@ -192,6 +179,21 @@ func NewService(options ServiceOptions) (*Service, error) {
 	proxyCfgs, visitorCfgs = config.FilterClientConfigurers(options.Common, proxyCfgs, visitorCfgs)
 	proxyCfgs = config.CompleteProxyConfigurers(proxyCfgs)
 	visitorCfgs = config.CompleteVisitorConfigurers(visitorCfgs)
+
+	var upstream *netpkg.DNSUpstream
+	var releaseDNS func()
+	if options.Common.DNSServer != "" {
+		// Admin and metrics listeners may resolve a hostname during creation.
+		upstream, releaseDNS, err = UseDNS(options.Common.DNSServer)
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			if releaseDNS != nil {
+				releaseDNS()
+			}
+		}()
+	}
 
 	// Create HTTP servers after all other fallible steps, rolling back the web
 	// listener if the metrics server cannot be created.
@@ -222,6 +224,8 @@ func NewService(options ServiceOptions) (*Service, error) {
 	s := &Service{
 		ctx:              context.Background(),
 		auth:             authRuntime,
+		dns:              upstream,
+		releaseDNS:       releaseDNS,
 		webServer:        webServer,
 		metricsServer:    metricsServer,
 		common:           options.Common,
@@ -238,6 +242,7 @@ func NewService(options ServiceOptions) (*Service, error) {
 		handleWorkConnCb: options.HandleWorkConnCb,
 	}
 
+	releaseDNS = nil // The service now owns the resolver.
 	if webServer != nil {
 		webServer.RouteRegister(s.registerRouteHandlers)
 	}
@@ -264,9 +269,23 @@ func (svr *Service) Run(ctx context.Context) error {
 		return err
 	}
 
-	// set custom DNSServer
-	if svr.common.DNSServer != "" {
-		netpkg.SetDefaultDNSAddress(svr.common.DNSServer)
+	if svr.releaseDNS == nil {
+		upstream, release, err := UseDNS(svr.common.DNSServer)
+		if err != nil {
+			return err
+		}
+		svr.dns, svr.releaseDNS = upstream, release
+	}
+	if upstream := svr.dns; upstream != nil {
+		log.Infof("DNS transport=%s upstream=%s", upstream.Protocol(), upstream.Address())
+	} else {
+		log.Infof("DNS transport=system")
+	}
+	if svr.connectorCreator == nil {
+		ech, upstream := &echConfigCache{}, svr.dns
+		svr.connectorCreator = func(ctx context.Context, cfg *v1.ClientCommonConfig) Connector {
+			return newConnector(ctx, cfg, ech, upstream)
+		}
 	}
 
 	if svr.vnetController != nil {
@@ -541,6 +560,10 @@ func (svr *Service) stop() {
 	if svr.vnetController != nil {
 		_ = svr.vnetController.Stop()
 		svr.vnetController = nil
+	}
+	if svr.releaseDNS != nil {
+		svr.releaseDNS()
+		svr.releaseDNS = nil
 	}
 }
 

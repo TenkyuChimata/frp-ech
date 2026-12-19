@@ -21,6 +21,6 @@ import (
 )
 
 func main() {
-	system.EnableCompatibilityMode()
+	system.EnableTimezoneCompatibility()
 	sub.Execute()
 }

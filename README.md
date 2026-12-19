@@ -825,14 +825,28 @@ serverPort = 443
 transport.protocol = "wss"
 transport.tls.useSystemCa = true
 transport.tls.ech.enabled = true
-# dnsServer = "192.168.2.1"
+dnsServer = "https://1.1.1.1/dns-query"
 ```
 
-`frpc` queries the DNS HTTPS record for `transport.tls.serverName` or, by default, `serverAddr`. For nonstandard ports it queries `_<port>._https.<name>`. The HTTPS record supplies ECH configuration while `serverAddr`, `serverPort`, and `transport.proxyURL` still control where frpc dials. The lookup uses the top-level `dnsServer` or the system's configured DNS servers and needs a resolver that returns HTTPS records (type 65). ECH encrypts the TLS inner ClientHello. DNS queries and the ECH provider's public name can still be visible on the network.
+`frpc` queries the DNS HTTPS record for `transport.tls.serverName` or, by default, `serverAddr`. For nonstandard ports it queries `_<port>._https.<name>`. The HTTPS record supplies ECH configuration while `serverAddr`, `serverPort`, and `transport.proxyURL` still control where frpc dials. The configured resolver must support HTTPS records (type 65). ECH encrypts the TLS inner ClientHello. Use encrypted DNS to protect the discovery query and the address lookups frpc makes for the connection. The ECH provider's public name can still be visible on the network.
 
 ECH is disabled by default. Enabling it requires certificate verification and uses the system CAs when no `trustedCaFile` is configured. If ECH discovery or negotiation fails, the connection fails. frpc caches configurations for the DNS TTL and can retry once with an authenticated replacement from the TLS endpoint or a refreshed DNS answer. When Cloudflare terminates WSS, only the frpc-to-Cloudflare TLS hop negotiates ECH. No frps configuration is needed.
 
 At the default `info` level, frpc logs the first successful TLS handshake for each WSS connector, including on reconnect. The log reports the TLS version, cipher suite, key exchange group, ALPN, ECH acceptance, and certificate verification. For example, `group=X25519MLKEM768` identifies a negotiated hybrid post-quantum key exchange.
+
+##### DNS resolution in frpc
+
+Set the top-level `dnsServer` for frpc's hostname lookups and WSS ECH discovery. An empty or omitted value uses system DNS. Choose one of these forms.
+
+| Value | Transport |
+| --- | --- |
+| `"1.1.1.1"` or `"192.168.2.1:5353"` | Plain DNS over UDP with TCP retry on truncation. Default port 53. |
+| `"tls://1.1.1.1"` or `"tls://one.one.one.one:853"` | DNS over TLS (DoT). Default port 853. |
+| `"https://1.1.1.1/dns-query"` or `"https://cloudflare-dns.com/dns-query"` | DNS over HTTPS (DoH). Default port 443 and path `/dns-query` when omitted. |
+
+Use brackets around IPv6 literals in URLs and when specifying a port, for example `https://[2606:4700:4700::1111]/dns-query`. DoT and DoH verify the configured hostname or IP against the resolver's certificate using the system trust store. A resolver hostname is bootstrapped through the system resolver or local hosts file. To avoid even that bootstrap lookup, use an IP literal covered by the resolver's certificate. Queries for application names stay on the configured encrypted transport even when the resolver is unavailable. DoH connects directly to the endpoint and rejects redirects.
+
+The `info` startup log reports `DNS transport=DoH`, `DNS transport=DoT`, `DNS transport=UDP/TCP`, or `DNS transport=system`. Restart frpc to change its DNS settings. With `--config_dir`, each configuration runs in a separate frpc process so it can use its own DNS settings. DNS lookups performed by a remote CONNECT or SOCKS proxy follow that proxy's settings.
 
 ### Hot-Reloading frpc configuration
 
